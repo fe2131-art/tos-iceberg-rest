@@ -1,0 +1,171 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    # Iceberg REST Catalog, packaged
+    # unmodified from the
+    # tabulario/iceberg-rest Docker
+    # Hub image, version-pinned to
+    # 1.6.0 for amd64 and arm64
+    # (verified from the Docker Hub
+    # API), not latest. This is the
+    # Apache Iceberg REST catalog
+    # reference implementation image;
+    # the Hub description calls it a
+    # sample for experimentation and
+    # testing, and it is disclosed as
+    # such in all 26 languages.
+    # Apache-2.0 licensed (see
+    # upstream-LICENSE.txt; bundled
+    # components keep their own open
+    # source licences) and the Apache
+    # Iceberg name is a trademark of
+    # its owner. One container, one
+    # published port, no external
+    # database: the packaged config
+    # uses the JDBC catalog with an
+    # embedded SQLite file
+    # (data/catalog.db) and a local
+    # warehouse (data/warehouse) in
+    # the app data folder, instead of
+    # the image defaults (in-memory
+    # SQLite and a temp warehouse).
+    image: tabulario/iceberg-rest:1.6.0
+    container_name: __APP_ID__
+    restart: unless-stopped
+    # REST catalog API only (port
+    # 8181 inside the container) at
+    # <NAS>:18558, for example
+    # GET /v1/config and
+    # GET /v1/namespaces; there is
+    # no WebUI. The API has NO
+    # authentication by upstream
+    # design and no fixed default
+    # credentials are shipped:
+    # anyone who can reach the port
+    # can list, create and delete
+    # namespaces and tables. The
+    # image's fixed internal JDBC
+    # user/password (for its SQLite
+    # backend) are overridden below
+    # and the wrapper randomises the
+    # JDBC password on every start;
+    # it never leaves the container
+    # except in the container log,
+    # where the server prints its
+    # catalog properties. Traffic is
+    # plain unencrypted HTTP;
+    # trusted LAN only, never expose
+    # it to the internet.
+    ports:
+      - "18558:8181"
+    # App data folder: catalog.db
+    # (embedded SQLite JDBC catalog)
+    # and warehouse/ (Iceberg table
+    # metadata and data files) live
+    # under data/ in the app data
+    # folder, mounted at /data.
+    # Query engines are told the
+    # warehouse is /data/warehouse,
+    # so an engine needs access to
+    # the same files to read table
+    # data. Back the folder up;
+    # deleting it deletes the
+    # catalog and warehouse.
+    volumes:
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
+    # Configuration by environment
+    # only. CATALOG_URI points the
+    # JDBC catalog at the persistent
+    # SQLite file, CATALOG_WAREHOUSE
+    # at the persistent warehouse,
+    # and CATALOG_JDBC_USER replaces
+    # the image default; the JDBC
+    # password is randomised by the
+    # wrapper on every start, so no
+    # fixed value is set here.
+    # LD_LIBRARY_PATH lets the Java
+    # launcher find libjli.so on
+    # container runtimes without
+    # /proc (verified live).
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      - no_proxy=127.0.0.1,localhost
+      - LD_LIBRARY_PATH=/usr/lib/jvm/zulu17/lib
+      - CATALOG_CATALOG__IMPL=org.apache.iceberg.jdbc.JdbcCatalog
+      - CATALOG_URI=jdbc:sqlite:/data/catalog.db
+      - CATALOG_WAREHOUSE=/data/warehouse
+      - CATALOG_JDBC_USER=iceberg
+      - REST_PORT=8181
+    # user: "1000:1000" is the
+    # official image's own
+    # unprivileged iceberg user,
+    # stated explicitly: the server
+    # never runs as root. No
+    # privileged mode, host
+    # networking or device access is
+    # needed.
+    user: "1000:1000"
+    # Third-party connection
+    # disclosure: as packaged the
+    # server makes no outbound
+    # connections (local SQLite
+    # catalog and local warehouse,
+    # no object storage, no external
+    # catalog, no analytics or
+    # telemetry). Object storage
+    # (S3, Azure, GCS) or an
+    # external JDBC/Glue catalog is
+    # contacted only if an
+    # administrator reconfigures the
+    # CATALOG_* environment
+    # variables; query-engine
+    # clients connect inbound to
+    # this API. Privacy: catalog
+    # metadata, table metadata and
+    # warehouse files live in the
+    # app data folder on this NAS;
+    # anyone who can read that
+    # folder, or reach the
+    # unauthenticated API port, can
+    # read and change them. This is
+    # disclosed in the .lang in all
+    # 26 languages.
+    # Entrypoint wrapper: creates
+    # the warehouse directory,
+    # randomises the internal JDBC
+    # password (replacing the image
+    # default on every start; the
+    # SQLite file itself needs no
+    # password), then execs the
+    # official image command.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        mkdir -p /data/warehouse
+        CATALOG_JDBC_PASSWORD=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
+        if [ -z "$CATALOG_JDBC_PASSWORD" ]; then
+          echo "JDBC password generation failed; refusing to start" >&2
+          exit 1
+        fi
+        export CATALOG_JDBC_PASSWORD
+        exec java -jar iceberg-rest-image-all.jar
+    # Healthcheck: bash /dev/tcp
+    # GETs /v1/config on port 8181
+    # and greps for HTTP 200 (the
+    # image has bash but no curl or
+    # wget; probe exit codes
+    # verified live). start_period
+    # covers JVM and catalog start.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8181; printf \"GET /v1/config HTTP/1.0\\r\\n\\r\\n\" >&3; grep -q \"200\" <&3"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+x-app-meta:
+  web:
+    port: 18558
+    protocol: http
